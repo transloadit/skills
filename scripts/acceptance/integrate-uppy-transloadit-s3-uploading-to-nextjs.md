@@ -1,3 +1,5 @@
-- E2E must actually upload a small PNG via the Uppy Dashboard file input and wait for at least one Transloadit result (no mocks).
-- Add a tiny fixture file at `test/fixtures/1x1.png` and upload it using Playwright `setInputFiles`.
-- Render Transloadit results JSON in `[data-testid="results-json"]` and assert the `resized` step exists (and optionally `exported` when configured).
+- Wire a local dev/test auth session in `getSessionUserId(request)` (and assert unauthenticated requests to `/api/transloadit/assembly-options` and `/api/transloadit/receipts` return `401`, and unauthenticated requests to `/api/transloadit/media` are denied).
+- E2E must perform a real browser-direct Uppy upload (`@uppy/core` + `@uppy/transloadit`, no mocks and no server byte proxying) of a tiny fixture file (`test/fixtures/1x1.png`) using Playwright `setInputFiles`.
+- Sign Assembly options server-side with zero-config `/transloadit/store` under the authenticated user's prefix (`uploads/<userId>/`), then verify completion server-side via `POST /api/transloadit/receipts` calling `client.getStoredAssemblyResults`.
+- Render the stored image via `@transloadit/viewer` (`<Viewer>` / `getStorageAssetHref`) backed by the owner-scoped `createNextStorageRoute` handler at `/api/transloadit/media`, and assert the rendered image loads (`200` and `naturalWidth > 0`).
+- Optional: `@uppy/dashboard` UI and `/s3/store` export (`exported` step) may be enabled when explicitly configured, but must not be required for the default zero-config `/transloadit/store` path.

@@ -1,203 +1,412 @@
 ---
 name: integrate-uppy-transloadit-s3-uploading-to-nextjs
-description: Add Uppy Dashboard + Transloadit uploads to a Next.js (App Router) app, with server-side signature generation and optional /s3/store export.
+description: Add browser-direct Uppy + Transloadit uploads to a Next.js (App Router) app using zero-config /transloadit/store, server-verified receipts, createNextStorageRoute (@transloadit/viewer/next) private delivery, and optional /s3/store export.
 ---
 
-# Inputs
+> **First-run auth note:** `getSessionUserId(request)` in `lib/receiptStore.ts` intentionally fails closed (`return null`, returning HTTP `401`) until you wire your app's auth session (Auth.js, Clerk, Convex, or a local dev session). Wire `getSessionUserId` first before testing uploads.
 
-- Required env (server-only): `TRANSLOADIT_KEY`, `TRANSLOADIT_SECRET`
-- Optional env: `TRANSLOADIT_TEMPLATE_ID` (recommended once you create a template)
+<!-- BEGIN:transloadit-onboarding:nextjs -->
+# Transloadit Next.js App Router Quickstart
 
-For local dev, put these in `.env.local`. Never expose `TRANSLOADIT_SECRET` to the browser.
+Upload files directly from the browser to Transloadit, store outputs in zero-config `/transloadit/store` (no AWS, S3, or IAM setup required), and serve authorized private assets through `/api/transloadit/media`.
 
-# Install
+## 1. Authenticate and verify Storage
 
 ```bash
-npm i @transloadit/utils @uppy/core @uppy/dashboard @uppy/transloadit
+npx -y transloadit onboard init
 ```
 
-# Implement (Golden Path)
+## 2. Install packages and configure environment variables
 
-Pick the root:
-- If your project has `src/app`, use `src/app/...`
-- Else use `app/...`
+```bash
+npm install @transloadit/node @transloadit/viewer @uppy/core @uppy/transloadit
+```
 
-## 1) Server: return signed Assembly options to the browser
+Set these server-only environment variables (never expose `TRANSLOADIT_SECRET` to the browser):
 
-Create `app/api/transloadit/assembly-options/route.ts` (or `src/app/api/transloadit/assembly-options/route.ts` if you use `src/`):
+```env
+TRANSLOADIT_KEY=your-auth-key
+TRANSLOADIT_SECRET=your-auth-secret
+TRANSLOADIT_WORKSPACE=your-workspace-slug
+```
+
+## 3. Add the App Router files
+
+### `lib/receiptStore.ts`
 
 ```ts
-import { NextResponse } from 'next/server'
-import { signParamsSync } from '@transloadit/utils/node'
+import type { StorageAssetReceipt } from '@transloadit/viewer/react'
 
-export const runtime = 'nodejs'
+const ownerIdPattern = /^[a-zA-Z0-9_-]+$/
 
-function reqEnv(name: string): string {
-  const v = process.env[name]
-  if (!v) throw new Error(`Missing required env var: ${name}`)
-  return v
-}
+// Local single-process demo store only. Persist receipts in a database
+// (Postgres, SQLite, Convex, etc.) before deploying to serverless or multi-instance hosting.
+const receipts = new Map<string, StorageAssetReceipt>()
 
-function formatExpiresUtc(minutesFromNow: number): string {
-  const ms = Date.now() + minutesFromNow * 60_000
-  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
-}
-
-export async function POST() {
-  try {
-    const authKey = reqEnv('TRANSLOADIT_KEY')
-    const authSecret = reqEnv('TRANSLOADIT_SECRET')
-    const templateId = process.env.TRANSLOADIT_TEMPLATE_ID
-
-    const params: Record<string, unknown> = {
-      auth: { key: authKey, expires: formatExpiresUtc(30) },
-    }
-
-    if (templateId) {
-      params.template_id = templateId
-    } else {
-      // Minimal "known good" steps (works without pre-creating a template).
-      params.steps = {
-        resized: {
-          robot: '/image/resize',
-          use: ':original',
-          width: 320,
-        },
-      }
-    }
-
-    const paramsString = JSON.stringify(params)
-    const signature = signParamsSync(paramsString, authSecret)
-
-    // Uppy expects `{ params: <string|object>, signature: <string> }`.
-    return NextResponse.json({ params: paramsString, signature })
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error'
-    return NextResponse.json({ error: message }, { status: 500 })
+function assertOwnerId(ownerId: string): void {
+  if (!ownerIdPattern.test(ownerId)) {
+    throw new TypeError('ownerId must contain only letters, digits, underscores, or hyphens.')
   }
 }
+
+export function userUploadPrefix(ownerId: string): string {
+  assertOwnerId(ownerId)
+  return `uploads/${ownerId}/`
+}
+
+export function getSessionUserId(request: Request): string | null {
+  // Replace with your auth session check (Auth.js, Clerk, Convex, etc.).
+  void request
+  return null
+}
+
+export function saveReceipt(ownerId: string, receipt: StorageAssetReceipt): void {
+  assertOwnerId(ownerId)
+  receipts.set(`${ownerId}:${receipt.asset_id}:${receipt.version_id}`, receipt)
+}
+
+export function getReceipt(
+  ownerId: string,
+  assetId: string,
+  versionId: string,
+): StorageAssetReceipt | undefined {
+  assertOwnerId(ownerId)
+  return receipts.get(`${ownerId}:${assetId}:${versionId}`)
+}
 ```
 
-## 2) Client: mount Uppy Dashboard + Transloadit plugin
-
-Add the CSS (for App Router, do it in your root layout):
+### `app/api/transloadit/assembly-options/route.ts`
 
 ```ts
-import '@uppy/core/css/style.min.css'
-import '@uppy/dashboard/css/style.min.css'
+import { Transloadit } from '@transloadit/node'
+import { NextResponse } from 'next/server'
+
+import { getSessionUserId, userUploadPrefix } from '@/lib/receiptStore'
+
+export function POST(request: Request): NextResponse {
+  const userId = getSessionUserId(request)
+  if (!userId) {
+    return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 })
+  }
+
+  const authKey = process.env.TRANSLOADIT_KEY
+  const authSecret = process.env.TRANSLOADIT_SECRET
+  if (!authKey || !authSecret) {
+    return NextResponse.json(
+      { error: 'Set TRANSLOADIT_KEY and TRANSLOADIT_SECRET.' },
+      { status: 500 },
+    )
+  }
+
+  const client = new Transloadit({ authKey, authSecret })
+  const { params, signature } = client.calcSignature({
+    steps: {
+      resized: {
+        robot: '/image/resize',
+        use: ':original',
+        width: 640,
+        format: 'webp',
+        result: true,
+      },
+      stored: {
+        robot: '/transloadit/store',
+        use: 'resized',
+        path: `${userUploadPrefix(userId)}\${file.id}.webp`,
+        conflict_strategy: 'rename',
+        result: true,
+      },
+    },
+  })
+
+  return NextResponse.json({ params, signature })
+}
 ```
 
-Create a client component like `app/upload-demo.tsx`:
+### `app/api/transloadit/receipts/route.ts`
+
+```ts
+import { Transloadit } from '@transloadit/node'
+import { NextResponse } from 'next/server'
+
+import { getSessionUserId, saveReceipt, userUploadPrefix } from '@/lib/receiptStore'
+
+export async function POST(request: Request): Promise<NextResponse> {
+  const userId = getSessionUserId(request)
+  if (!userId) {
+    return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 })
+  }
+
+  const authKey = process.env.TRANSLOADIT_KEY
+  const authSecret = process.env.TRANSLOADIT_SECRET
+  const workspace = process.env.TRANSLOADIT_WORKSPACE
+  if (!authKey || !authSecret || !workspace) {
+    return NextResponse.json(
+      { error: 'Set TRANSLOADIT_KEY, TRANSLOADIT_SECRET, and TRANSLOADIT_WORKSPACE.' },
+      { status: 500 },
+    )
+  }
+
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 })
+  }
+
+  const assemblyId =
+    typeof body === 'object' &&
+    body !== null &&
+    'assemblyId' in body &&
+    typeof body.assemblyId === 'string'
+      ? body.assemblyId.trim()
+      : ''
+  if (!assemblyId) {
+    return NextResponse.json({ error: 'assemblyId is required.' }, { status: 400 })
+  }
+
+  const client = new Transloadit({ authKey, authSecret })
+  const results = await client.getStoredAssemblyResults({ assemblyId, workspace })
+  const assets = results.map((result) => result.asset)
+  const expectedPrefix = userUploadPrefix(userId)
+  if (assets.some((asset) => !asset.path.startsWith(expectedPrefix))) {
+    return NextResponse.json(
+      { error: 'Assembly contains assets outside your user prefix.' },
+      { status: 403 },
+    )
+  }
+
+  for (const asset of assets) {
+    saveReceipt(userId, asset)
+  }
+
+  return NextResponse.json({ assets })
+}
+```
+
+### `app/api/transloadit/media/route.ts`
+
+```ts
+import { createNextStorageRoute } from '@transloadit/viewer/next'
+
+import { getReceipt, getSessionUserId } from '@/lib/receiptStore'
+
+export const { GET, HEAD } = createNextStorageRoute({
+  authorizeAsset({ request, asset_id, version_id }) {
+    const userId = getSessionUserId(request)
+    if (!userId) return null
+    return getReceipt(userId, asset_id, version_id) ?? null
+  },
+})
+```
+
+### `app/components/Uploader.tsx`
 
 ```tsx
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import type { StorageAssetReceipt } from '@transloadit/viewer/react'
+import type { ChangeEvent, ReactNode } from 'react'
+
+import { getStorageAssetHref } from '@transloadit/viewer/react'
+import { Viewer } from '@transloadit/viewer/react/viewer'
 import Uppy from '@uppy/core'
-import Dashboard from '@uppy/dashboard'
-import Transloadit, { type AssemblyOptions } from '@uppy/transloadit'
+import Transloadit from '@uppy/transloadit'
+import { useEffect, useRef, useState } from 'react'
 
-export default function UploadDemo() {
-  const dashboardEl = useRef<HTMLDivElement | null>(null)
-  const [results, setResults] = useState<unknown>(null)
-  const [uploadPct, setUploadPct] = useState<number>(0)
+export function Uploader(): ReactNode {
+  const uppyRef = useRef<Uppy | null>(null)
+  const [assets, setAssets] = useState<StorageAssetReceipt[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
-  const uppy = useMemo(() => {
-    const instance = new Uppy({
-      autoProceed: true,
-      restrictions: { maxNumberOfFiles: 1 },
-    })
-
-    instance.use(Transloadit, {
+  useEffect(() => {
+    const uppy = new Uppy({ autoProceed: true }).use(Transloadit, {
       waitForEncoding: true,
-      alwaysRunAssembly: true,
-      assemblyOptions: async (): Promise<AssemblyOptions> => {
-        const res = await fetch('/api/transloadit/assembly-options', { method: 'POST' })
-        if (!res.ok) throw new Error(`Failed to get assembly options: ${res.status}`)
-        return (await res.json()) as AssemblyOptions
+      async assemblyOptions() {
+        const response = await fetch('/api/transloadit/assembly-options', { method: 'POST' })
+        if (!response.ok) {
+          throw new Error(`Failed to fetch assembly options (${response.status})`)
+        }
+        return (await response.json()) as { params: string; signature: string }
       },
     })
 
-    return instance
-  }, [])
-
-  useEffect(() => {
-    if (!dashboardEl.current) return
-
-    uppy.use(Dashboard, {
-      target: dashboardEl.current,
-      inline: true,
-      proudlyDisplayPoweredByUppy: false,
-      hideUploadButton: true,
-      hideProgressDetails: false,
-      height: 350,
+    uppy.on('transloadit:complete', async (assembly) => {
+      if (!assembly.assembly_id) {
+        setUploading(false)
+        return
+      }
+      try {
+        const response = await fetch('/api/transloadit/receipts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ assemblyId: assembly.assembly_id }),
+        })
+        if (!response.ok) {
+          throw new Error(`Failed to verify receipt (${response.status})`)
+        }
+        const data = (await response.json()) as { assets: StorageAssetReceipt[] }
+        setAssets((current) => [...data.assets, ...current])
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to save receipt')
+      } finally {
+        setUploading(false)
+      }
     })
 
-    const onResult = (stepName: string, result: unknown) =>
-      setResults((prev: unknown) => {
-        const base: Record<string, unknown> =
-          typeof prev === 'object' && prev !== null ? { ...(prev as Record<string, unknown>) } : {}
-        const existing = base[stepName]
-        base[stepName] = Array.isArray(existing) ? existing.concat([result]) : [result]
-        return base
-      })
+    uppy.on('upload-error', (_file, err) => {
+      setError(err.message)
+      setUploading(false)
+    })
 
-    const onUploadProgress = (_file: unknown, progress: { bytesUploaded: number; bytesTotal: number | null }) => {
-      if (!progress?.bytesTotal) return
-      setUploadPct(Math.round((progress.bytesUploaded / progress.bytesTotal) * 100))
-    }
+    uppy.on('error', (err) => {
+      setError(err.message)
+      setUploading(false)
+    })
 
-    uppy.on('transloadit:result', onResult)
-    uppy.on('upload-progress', onUploadProgress)
-
+    uppyRef.current = uppy
     return () => {
-      uppy.off('transloadit:result', onResult)
-      uppy.off('upload-progress', onUploadProgress)
-      uppy.getPlugin('Dashboard')?.uninstall()
       uppy.destroy()
+      uppyRef.current = null
     }
-  }, [uppy])
+  }, [])
+
+  function handleChange(event: ChangeEvent<HTMLInputElement>): void {
+    const file = event.target.files?.[0]
+    const uppy = uppyRef.current
+    if (!file || !uppy) return
+    setError(null)
+    setUploading(true)
+    try {
+      uppy.addFile({ name: file.name, type: file.type, data: file })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to queue file')
+      setUploading(false)
+    } finally {
+      event.target.value = ''
+    }
+  }
 
   return (
-    <section>
-      <div ref={dashboardEl} />
-      <div style={{ marginTop: 12 }}>{uploadPct}%</div>
-      <pre style={{ marginTop: 12 }}>{results ? JSON.stringify(results, null, 2) : '(no results yet)'}</pre>
-    </section>
+    <div>
+      <input type="file" accept="image/*" disabled={uploading} onChange={handleChange} />
+      {error && <p role="alert">{error}</p>}
+      {assets.map((asset) => (
+        <Viewer
+          key={`${asset.asset_id}:${asset.version_id}`}
+          kind="image"
+          src={getStorageAssetHref(asset, { action: 'original' })}
+          alt={asset.path}
+        />
+      ))}
+    </div>
   )
 }
 ```
 
-# Optional: /s3/store Export
+### `app/page.tsx`
 
-Recommended approach: create Template Credentials in Transloadit (so you don’t ship AWS keys anywhere) and reference them in `/s3/store`.
+```tsx
+import type { ReactNode } from 'react'
 
-Example steps:
+import { Uploader } from '@/app/components/Uploader'
 
-```json
-{
-  "resized": { "robot": "/image/resize", "use": ":original", "width": 320 },
-  "exported": {
-    "robot": "/s3/store",
-    "use": "resized",
-    "credentials": "YOUR_TRANSLOADIT_TEMPLATE_CREDENTIALS_NAME",
-    "path": "uppy-nextjs/${unique_prefix}/${file.url_name}",
-    "acl": "private"
-  }
+export default function Page(): ReactNode {
+  return (
+    <main>
+      <h1>Upload an image</h1>
+      <Uploader />
+    </main>
+  )
 }
 ```
 
-If you intentionally want public objects, change `"acl"` to `"public-read"` (and consider bucket policy, access logs, and data retention).
+## 4. Key guardrails
 
-Then create a template and set `TRANSLOADIT_TEMPLATE_ID`:
+- **Zero-config Storage:** `/transloadit/store` stores outputs in Transloadit Storage out of the box—no AWS, S3 bucket, or IAM policy setup is needed.
+- **Owner-bound authorization:** Authenticate the current user in `getSessionUserId` before signing upload options, registering verified receipts under `uploads/<userId>/`, or authorizing media reads.
+- **Serverless persistence:** The in-memory `Map` in `lib/receiptStore.ts` is for single-process local development only. Persist receipts in a database (Postgres, SQLite, Convex, etc.) before deploying to serverless or multi-instance hosting.
+- **Browser-direct uploads:** Sign Assembly instructions on the server and upload directly from Uppy to Transloadit. Never proxy or buffer uploaded bytes through a Next.js API route.
+- **Secretless builds:** Read `TRANSLOADIT_KEY`, `TRANSLOADIT_SECRET`, and `TRANSLOADIT_WORKSPACE` lazily inside request handlers (and use `createNextStorageRoute`) so `next build` succeeds without secrets.
+- **Server-verified receipts:** Always call `client.getStoredAssemblyResults` on the server after completion instead of trusting client-submitted asset metadata.
+- **Full-stack reference app:** See the Wedding Gallery example at https://github.com/transloadit/convex/tree/main/example.
+<!-- END:transloadit-onboarding:nextjs -->
+
+# Optional: /s3/store Export
+
+Use `/transloadit/store` above by default (no AWS account, S3 bucket, or IAM setup required). Only add `/s3/store` when you explicitly need to export outputs into your own AWS S3 bucket.
+
+Recommended approach: create Template Credentials in Transloadit (so you don’t ship AWS keys anywhere) and reference them in `/s3/store`.
+
+### Option A: Add `/s3/store` directly in `app/api/transloadit/assembly-options/route.ts`
+
+Append an `exported` step inside `steps` in `client.calcSignature(...)`—either **alongside** `stored` (`/transloadit/store`) so `/api/transloadit/receipts` and `/api/transloadit/media` keep working, or **replacing** `stored` if you serve files exclusively from S3:
+
+```ts
+const { params, signature } = client.calcSignature({
+  steps: {
+    resized: {
+      robot: '/image/resize',
+      use: ':original',
+      width: 640,
+      format: 'webp',
+      result: true,
+    },
+    stored: {
+      robot: '/transloadit/store',
+      use: 'resized',
+      path: `${userUploadPrefix(userId)}\${file.id}.webp`,
+      conflict_strategy: 'rename',
+      result: true,
+    },
+    exported: {
+      robot: '/s3/store',
+      use: 'resized',
+      credentials: 'YOUR_TRANSLOADIT_TEMPLATE_CREDENTIALS_NAME',
+      path: `${userUploadPrefix(userId)}\${unique_prefix}/\${file.url_name}`,
+      acl: 'private',
+    },
+  },
+})
+```
+
+If you intentionally want public S3 objects, change `acl` to `'public-read'` (and consider bucket policy, access logs, and data retention).
+
+### Option B: Use a saved Template (`TRANSLOADIT_TEMPLATE_ID`)
+
+If you prefer managing steps in a saved Template, create one from your `steps.json`:
 
 ```bash
 npx -y @transloadit/node templates create uppy-nextjs-resize-to-s3 ./steps.json -j
 ```
 
+Then set `TRANSLOADIT_TEMPLATE_ID` in your server environment and sign `template_id` alongside server-chosen storage destination `steps` (never interpolate storage paths from Assembly `fields`, because unsigned multipart fields can override `params.fields`):
+
+```ts
+const templateId = process.env.TRANSLOADIT_TEMPLATE_ID
+const { params, signature } = templateId
+  ? client.calcSignature({
+      template_id: templateId,
+      steps: {
+        exported: {
+          robot: '/s3/store',
+          use: 'resized',
+          credentials: 'YOUR_TRANSLOADIT_TEMPLATE_CREDENTIALS_NAME',
+          path: `${userUploadPrefix(userId)}\${unique_prefix}/\${file.url_name}`,
+          acl: 'private',
+        },
+      },
+    })
+  : client.calcSignature({
+      steps: {
+        /* inline steps above */
+      },
+    })
+```
+
 # References (Internal)
 
-- Working reference implementation: `https://github.com/transloadit/skills/tree/main/scenarios/integrate-uppy-transloadit-s3-uploading-to-nextjs`
+- Working Uppy Dashboard reference implementation (E2E scenario): `https://github.com/transloadit/skills/tree/main/scenarios/integrate-uppy-transloadit-s3-uploading-to-nextjs`
 - Proven steps JSON: `https://github.com/transloadit/skills/blob/main/scenarios/integrate-uppy-transloadit-s3-uploading-to-nextjs/transloadit/steps/resize-only.json`, `https://github.com/transloadit/skills/blob/main/scenarios/integrate-uppy-transloadit-s3-uploading-to-nextjs/transloadit/steps/resize-to-s3.json`
 
 Tested with (see the scenario lockfile for the exact versions):

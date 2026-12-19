@@ -9,6 +9,17 @@ description: Main entry-point skill for Transloadit. Route to the right `integra
 2. Need a one-off transform (download outputs locally): `transform-*`
 3. Need an end-to-end code integration (real app integration steps): `integrate-*`
 
+<!-- BEGIN:transloadit-onboarding:router -->
+## Onboarding & Zero-Config Storage (Default)
+
+Start with `npx -y transloadit onboard init` (or `npx -y transloadit onboard init --headless --json` in non-interactive/agent environments) to authenticate and verify Transloadit Storage.
+
+- **Default storage:** Use zero-config `/transloadit/store` for both CLI/server scripts and Next.js integrations—no AWS account, S3 bucket, or IAM setup is required.
+- **Next.js App Router uploads & delivery:** Route to `integrate-uppy-transloadit-s3-uploading-to-nextjs` for browser-direct Uppy uploads, `/transloadit/store`, server-verified receipts (`getStoredAssemblyResults`), and authorized private delivery via `@transloadit/viewer/next` (`createNextStorageRoute` at `/api/transloadit/media`). Use `/s3/store` only when explicitly targeting a customer-owned S3 bucket.
+- **Useful Storage & Docs commands:** `npx -y transloadit storage store <file> <prefix/> --hashed --json`, `npx -y transloadit docs robots get /transloadit/store --json`.
+- **Full-stack reference app:** https://github.com/transloadit/convex/tree/main/example
+<!-- END:transloadit-onboarding:router -->
+
 Approved Builtin outcomes:
 
 | Outcome | Skill | Builtin |

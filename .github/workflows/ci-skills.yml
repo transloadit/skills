@@ -32,6 +32,9 @@ jobs:
       - name: Install root deps
         run: yarn install --immutable
 
+      - name: Check Onboarding Skill Sync
+        run: yarn lint:onboarding-sync
+
       - name: Lint TS
         run: yarn lint:ts
 
