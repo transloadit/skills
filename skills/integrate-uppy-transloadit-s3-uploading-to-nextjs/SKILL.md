@@ -213,10 +213,16 @@ import Uppy from '@uppy/core'
 import Transloadit from '@uppy/transloadit'
 import { useEffect, useRef, useState } from 'react'
 
+import styles from './Uploader.module.css'
+
+type UploadPhase = 'idle' | 'uploading' | 'verifying' | 'done'
+
 export function Uploader(): ReactNode {
   const uppyRef = useRef<Uppy | null>(null)
   const [assets, setAssets] = useState<StorageAssetReceipt[]>([])
-  const [uploading, setUploading] = useState(false)
+  const [phase, setPhase] = useState<UploadPhase>('idle')
+  const [progress, setProgress] = useState(0)
+  const [fileName, setFileName] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -231,11 +237,26 @@ export function Uploader(): ReactNode {
       },
     })
 
+    uppy.on('upload', () => {
+      setError(null)
+      setPhase('uploading')
+      setProgress(0)
+    })
+
+    uppy.on('progress', (percent) => {
+      setProgress(percent)
+      if (percent >= 100) {
+        setPhase((current) => (current === 'uploading' ? 'verifying' : current))
+      }
+    })
+
     uppy.on('transloadit:complete', async (assembly) => {
-      if (!assembly.assembly_id) {
-        setUploading(false)
+      if (assembly.ok !== 'ASSEMBLY_COMPLETED' || !assembly.assembly_id) {
+        setError(assembly.message ?? 'Assembly did not complete.')
+        setPhase('idle')
         return
       }
+      setPhase('verifying')
       try {
         const response = await fetch('/api/transloadit/receipts', {
           method: 'POST',
@@ -246,22 +267,25 @@ export function Uploader(): ReactNode {
           throw new Error(`Failed to verify receipt (${response.status})`)
         }
         const data = (await response.json()) as { assets: StorageAssetReceipt[] }
+        if (data.assets.length === 0) {
+          throw new Error('Assembly produced no stored assets.')
+        }
         setAssets((current) => [...data.assets, ...current])
+        setPhase('done')
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to save receipt')
-      } finally {
-        setUploading(false)
+        setPhase('idle')
       }
     })
 
     uppy.on('upload-error', (_file, err) => {
       setError(err.message)
-      setUploading(false)
+      setPhase('idle')
     })
 
     uppy.on('error', (err) => {
       setError(err.message)
-      setUploading(false)
+      setPhase('idle')
     })
 
     uppyRef.current = uppy
@@ -276,31 +300,383 @@ export function Uploader(): ReactNode {
     const uppy = uppyRef.current
     if (!file || !uppy) return
     setError(null)
-    setUploading(true)
+    setFileName(file.name)
+    setPhase('uploading')
+    setProgress(0)
     try {
       uppy.addFile({ name: file.name, type: file.type, data: file })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to queue file')
-      setUploading(false)
+      setPhase('idle')
     } finally {
       event.target.value = ''
     }
   }
 
+  const busy = phase === 'uploading' || phase === 'verifying'
+
   return (
-    <div>
-      <input type="file" accept="image/*" disabled={uploading} onChange={handleChange} />
-      {error && <p role="alert">{error}</p>}
-      {assets.map((asset) => (
-        <Viewer
-          key={`${asset.asset_id}:${asset.version_id}`}
-          kind="image"
-          src={getStorageAssetHref(asset, { action: 'original' })}
-          alt={asset.path}
+    <div className={styles.stack}>
+      <label className={`${styles.dropzone} ${busy ? styles.dropzoneDisabled : ''}`}>
+        <span className={styles.button}>{busy ? 'Processing…' : 'Choose an image'}</span>
+        <span className={styles.hint}>
+          {fileName && phase === 'done'
+            ? `Last uploaded: ${fileName} — select another image to upload again`
+            : 'PNG, JPEG, WebP, or HEIC — resized to 640px WebP'}
+        </span>
+        <input
+          type="file"
+          accept="image/*"
+          disabled={busy}
+          onChange={handleChange}
+          className={styles.srOnly}
         />
-      ))}
+      </label>
+
+      {phase === 'uploading' && (
+        <div role="status" aria-live="polite" className={styles.status}>
+          <span>
+            Uploading {fileName ?? 'image'}… {progress}%
+          </span>
+          <div className={styles.progressTrack}>
+            <div className={styles.progressFill} style={{ width: `${progress}%` }} />
+          </div>
+        </div>
+      )}
+
+      {phase === 'verifying' && (
+        <div role="status" aria-live="polite" className={styles.status}>
+          <span>Processing image and verifying stored receipt…</span>
+        </div>
+      )}
+
+      {phase === 'done' && !error && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`${styles.status} ${styles.statusSuccess}`}
+        >
+          <span>Saved privately to Transloadit Storage.</span>
+        </div>
+      )}
+
+      {error && (
+        <div role="alert" className={styles.alert}>
+          <span>{error}</span>
+          <button type="button" className={styles.retryButton} onClick={() => setError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {assets.length > 0 && (
+        <section className={styles.resultsSection} aria-label="Stored results">
+          <h2 className={styles.resultsHeading}>Stored results</h2>
+          {assets.map((asset) => {
+            const href = getStorageAssetHref(asset, { action: 'original' })
+            return (
+              <figure key={`${asset.asset_id}:${asset.version_id}`} className={styles.resultCard}>
+                <Viewer kind="image" src={href} alt={asset.path} className={styles.mediaImage} />
+                <figcaption className={styles.caption}>
+                  <span className={styles.captionPath}>{asset.path}</span>
+                  <a href={href} target="_blank" rel="noreferrer" className={styles.captionLink}>
+                    Open original
+                  </a>
+                </figcaption>
+              </figure>
+            )
+          })}
+        </section>
+      )}
     </div>
   )
+}
+```
+
+### `app/components/Uploader.module.css`
+
+```css
+.page {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem 3.5rem;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: #0f172a;
+}
+
+.header {
+  margin-bottom: 1.5rem;
+}
+
+.title {
+  margin: 0 0 0.375rem;
+  font-size: 1.75rem;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.subtitle {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  color: #475569;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 2rem 1.25rem;
+  border: 2px dashed #cbd5e1;
+  border-radius: 0.75rem;
+  background: #f8fafc;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.dropzone:hover {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+.dropzoneDisabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.625rem 1.25rem;
+  border-radius: 0.5rem;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.hint {
+  font-size: 0.85rem;
+  color: #64748b;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.dashboardFrame {
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.875rem 1rem;
+  border-radius: 0.625rem;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1e3a8a;
+  font-size: 0.9rem;
+}
+
+.statusSuccess {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #166534;
+}
+
+.progressTrack {
+  width: 100%;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #dbeafe;
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  background: #2563eb;
+  transition: width 150ms ease;
+}
+
+.alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+  border-radius: 0.625rem;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 0.9rem;
+}
+
+.retryButton {
+  flex-shrink: 0;
+  min-height: 2.25rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid #fca5a5;
+  border-radius: 0.375rem;
+  background: #ffffff;
+  color: #991b1b;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.resultsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.resultsHeading {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.resultCard {
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+.mediaImage {
+  display: block;
+  max-width: 100%;
+  max-height: 24rem;
+  width: auto;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 0.5rem;
+  object-fit: contain;
+  background: #f8fafc;
+}
+
+.mediaVideo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 24rem;
+  border-radius: 0.5rem;
+  background: #0f172a;
+}
+
+.caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #f1f5f9;
+  font-size: 0.85rem;
+  color: #475569;
+}
+
+.captionPath {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem;
+}
+
+.captionLink {
+  color: #2563eb;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.captionLink:hover {
+  text-decoration: underline;
+}
+
+.thumbGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 1rem;
+}
+
+.pageBadge {
+  display: inline-block;
+  margin-bottom: 0.5rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  background: #f1f5f9;
+  color: #334155;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.mediaWaveform {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.mediaAudio {
+  display: block;
+  width: 100%;
+  margin-top: 0.75rem;
+}
+
+.checkerboard {
+  padding: 1rem;
+  border-radius: 0.5rem;
+  background-color: #f8fafc;
+  background-image:
+    linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+    linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+    linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+}
+
+.checkerboard .mediaImage {
+  background: transparent;
 }
 ```
 
@@ -310,11 +686,18 @@ export function Uploader(): ReactNode {
 import type { ReactNode } from 'react'
 
 import { Uploader } from '@/app/components/Uploader'
+import styles from '@/app/components/Uploader.module.css'
 
 export default function Page(): ReactNode {
   return (
-    <main>
-      <h1>Upload an image</h1>
+    <main className={styles.page}>
+      <header className={styles.header}>
+        <h1 className={styles.title}>Upload an image</h1>
+        <p className={styles.subtitle}>
+          Files upload directly to Transloadit, resize to 640px WebP, and serve privately from
+          Transloadit Storage.
+        </p>
+      </header>
       <Uploader />
     </main>
   )
@@ -329,7 +712,24 @@ export default function Page(): ReactNode {
 - **Browser-direct uploads:** Sign Assembly instructions on the server and upload directly from Uppy to Transloadit. Never proxy or buffer uploaded bytes through a Next.js API route.
 - **Secretless builds:** Read `TRANSLOADIT_KEY`, `TRANSLOADIT_SECRET`, and `TRANSLOADIT_WORKSPACE` lazily inside request handlers (and use `createNextStorageRoute`) so `next build` succeeds without secrets.
 - **Server-verified receipts:** Always call `client.getStoredAssemblyResults` on the server after completion instead of trusting client-submitted asset metadata.
+- **Polished UI & UX states:** Keep all five states visible (idle, uploading with progress, processing/verifying, framed result preview, and readable error with retry) and adapt `Uploader.module.css` to match your app's design system (e.g. Tailwind).
 - **Full-stack reference app:** See the Wedding Gallery example at https://github.com/transloadit/convex/tree/main/example.
+
+## 5. Additional workflows & Uppy Dashboard variants
+
+`lib/receiptStore.ts`, `/api/transloadit/receipts`, `/api/transloadit/media`, and `Uploader.module.css` stay identical across all Next.js workflows—only `/api/transloadit/assembly-options`, `Uploader.tsx`, and `app/page.tsx` change. Rather than duplicating full apps here, fetch the compiled files via `getOnboardingGuide({ framework: 'nextjs', useCase, uploader })` from `@transloadit/node/onboarding` or open the [Getting Started finder](https://transloadit.com/docs/getting-started/my-first-app/):
+
+| Guide ID | Workflow | Uploader UI | Extra Package |
+| --- | --- | --- | --- |
+| `nextjs-image-uppy-dashboard` | Image resize & optimize (640px WebP) | Uppy Dashboard | `@uppy/dashboard` |
+| `nextjs-video-native` | Video encoding (720p web MP4) | Native file input | Same packages as above |
+| `nextjs-video-uppy-dashboard` | Video encoding (720p web MP4) | Uppy Dashboard | `@uppy/dashboard` |
+| `nextjs-document-uppy-dashboard` | PDF page previews (PNG thumbnails) | Uppy Dashboard | `@uppy/dashboard` |
+| `nextjs-audio-uppy-dashboard` | Audio encoding (MP3 + waveform PNG) | Uppy Dashboard | `@uppy/dashboard` |
+| `nextjs-ai-bgremove-uppy-dashboard` | AI background removal (transparent PNG) | Uppy Dashboard | `@uppy/dashboard` |
+
+- **Uppy Dashboard CSS imports:** Import `@uppy/core/css/style.min.css` and `@uppy/dashboard/css/style.min.css` (not `/dist/style.min.css`).
+- **Other stacks & storage backends:** See https://transloadit.com/docs/getting-started/my-first-app/ for Python/FastAPI, Convex, Go, PHP, Ruby, cURL, AWS S3, Cloudflare R2, and Google Cloud Storage.
 <!-- END:transloadit-onboarding:nextjs -->
 
 # Optional: /s3/store Export

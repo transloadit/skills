@@ -16,8 +16,21 @@ Start with `npx -y transloadit onboard init` (or `npx -y transloadit onboard ini
 
 - **Default storage:** Use zero-config `/transloadit/store` for both CLI/server scripts and Next.js integrations—no AWS account, S3 bucket, or IAM setup is required.
 - **Next.js App Router uploads & delivery:** Route to `integrate-uppy-transloadit-s3-uploading-to-nextjs` for browser-direct Uppy uploads, `/transloadit/store`, server-verified receipts (`getStoredAssemblyResults`), and authorized private delivery via `@transloadit/viewer/next` (`createNextStorageRoute` at `/api/transloadit/media`). Use `/s3/store` only when explicitly targeting a customer-owned S3 bucket.
+- **Interactive Getting Started finder (all languages & storage backends):** https://transloadit.com/docs/getting-started/my-first-app/ (JavaScript/TypeScript, Next.js, Convex, Python/FastAPI, Go, PHP, Ruby, and cURL).
 - **Useful Storage & Docs commands:** `npx -y transloadit storage store <file> <prefix/> --hashed --json`, `npx -y transloadit docs robots get /transloadit/store --json`.
 - **Full-stack reference app:** https://github.com/transloadit/convex/tree/main/example
+
+### Compiled Onboarding Workflows
+
+| Workflow | Outcome | Compiled Guide IDs (`@transloadit/node/onboarding`) |
+| --- | --- | --- |
+| `image` | Image resize & optimize (640px WebP) | `nextjs-image-native`, `nextjs-image-uppy-dashboard`, `node-image` |
+| `video` | Video encoding (720p web MP4) | `nextjs-video-native`, `nextjs-video-uppy-dashboard`, `node-video` |
+| `document` | PDF page previews (PNG thumbnails) | `nextjs-document-uppy-dashboard` |
+| `audio` | Audio encoding (MP3 + waveform PNG) | `nextjs-audio-uppy-dashboard` |
+| `ai-bgremove` | AI background removal (transparent PNG) | `nextjs-ai-bgremove-uppy-dashboard` |
+
+Fetch any compiled recipe programmatically via `getOnboardingGuide({ framework, useCase, uploader })` from `@transloadit/node/onboarding`, or pick Language × Framework × Use Case × Storage in the [Getting Started finder](https://transloadit.com/docs/getting-started/my-first-app/).
 <!-- END:transloadit-onboarding:router -->
 
 Approved Builtin outcomes:
