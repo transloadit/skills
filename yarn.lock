@@ -131,9 +131,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@transloadit/node@npm:^6.15.0":
-  version: 6.15.0
-  resolution: "@transloadit/node@npm:6.15.0"
+"@transloadit/node@npm:^6.16.0":
+  version: 6.16.0
+  resolution: "@transloadit/node@npm:6.16.0"
   dependencies:
     "@transloadit/sev-logger": "npm:^0.1.9"
     "@transloadit/utils": "npm:4.12.0"
@@ -157,7 +157,7 @@ __metadata:
     zod: "npm:3.25.76"
   bin:
     transloadit: dist/cli.js
-  checksum: 10c0/806052f5dd84baf726fb78871d726c0c28f35d5f272eecb3fbbc27c74fb2eb52e4787ad62c04d010278202fc7cf62472e7732573bbe7cae705ea624ba5ce7f42
+  checksum: 10c0/8b724bf58735559531bb9a6418873f2538b7ca81a18926990cf43f1b0fbc0a54976415a5016b304bd5fa0ff268646fb66ab5913f795654b274554b9c66767764
   languageName: node
   linkType: hard
 
@@ -1087,7 +1087,7 @@ __metadata:
   resolution: "transloadit-skills@workspace:."
   dependencies:
     "@biomejs/biome": "npm:^2.3.14"
-    "@transloadit/node": "npm:^6.15.0"
+    "@transloadit/node": "npm:^6.16.0"
     "@types/node": "npm:^24.10.3"
     "@typescript/native-preview": "npm:^7.0.0-dev.20260124.1"
     typescript: "npm:^5.9.3"
